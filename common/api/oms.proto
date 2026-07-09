@@ -1,7 +1,7 @@
 syntax = "proto3";
 
 option go_package = "github.com/DsThakurRawat/goOMS/common/api";
-//defines synchronous gRPC calls between services
+
 package api;
 
 message Order {
