@@ -1,5 +1,5 @@
 package broker
-//common/broker (RabbitMQ)defines asynchronous message passing between services
+
 import (
 	"context"
 	"fmt"
@@ -7,78 +7,85 @@ import (
 	"time"
 
 	amqp "github.com/rabbitmq/amqp091-go"
-	"github.com/sikozonpc/ecom/services/order"
 	"go.opentelemetry.io/otel"
 )
+
 const MaxRetryCount = 3
 const DLQ = "dlq_main"
 
-func Connect(user,pass,host,port string)(*amqp.channel,func()error){
-	address := fmt.Sprintf("amqp://%s:%s@%s:%s",user,pass,host,port)
-	conn,err := amqp.Dial(address)
-	if err != nil{
-		log.Fatal(err)
+func Connect(user, pass, host, port string) (*amqp.Channel, func() error) {
+	address := fmt.Sprintf("amqp://%s:%s@%s:%s", user, pass, host, port)
 
-	}
-	ch,err := conn.Channel()
-	if err != nil{
-		log.Fatal(err)
-
-	}
-
-	err = ch.ExachangeDeclare(OrderCreateEvent,"direct",true,false,false,false,nil)
-	if err != nil{
-		log.Fatal(err)
-
-	}
-	err = ch.ExachangeDeclare(OrderPaidEvent,"fanout",true,false,false,false,nil)
-	if err != nil{
+	conn, err := amqp.Dial(address)
+	if err != nil {
 		log.Fatal(err)
 	}
+
+	ch, err := conn.Channel()
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	err = ch.ExchangeDeclare(OrderCreatedEvent, "direct", true, false, false, false, nil)
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	err = ch.ExchangeDeclare(OrderPaidEvent, "fanout", true, false, false, false, nil)
+	if err != nil {
+		log.Fatal(err)
+	}
+
 	err = createDLQAndDLX(ch)
-	if err != nil{
+	if err != nil {
 		log.Fatal(err)
-
 	}
-	return ch,conn.Close
 
+	return ch, conn.Close
 }
-func HandleRetry(ch *amqp.Channel,d *amqp.Delivery)error{
-	if d.Headers == nil{
+
+func HandleRetry(ch *amqp.Channel, d *amqp.Delivery) error {
+	if d.Headers == nil {
 		d.Headers = amqp.Table{}
 	}
-	retryCount,ok := d.Headers["x-retry-count"].(int64)
+
+	retryCount, ok := d.Headers["x-retry-count"].(int64)
 	if !ok {
 		retryCount = 0
 	}
 	retryCount++
 	d.Headers["x-retry-count"] = retryCount
-	log.Printf("Retrying message %s, retry count : %d",d.Body,retryCount)
 
-	if retryCount >= MaxRetryCount{
-		log.Printf("Moving message to DLQ0 %s",DLQ)
-		return ch.PublicwithContext(context.Background(),"",DLQ,false,false,amqp.Publishing{
-			contentType: "application/json",
-			Headers: d.Headers,
-			Body: d.Body,
+	log.Printf("Retrying message %s, retry count: %d", d.Body, retryCount)
+
+	if retryCount >= MaxRetryCount {
+		log.Printf("Moving message to DLQ %s", DLQ)
+
+		return ch.PublishWithContext(context.Background(), "", DLQ, false, false, amqp.Publishing{
+			ContentType:  "application/json",
+			Headers:      d.Headers,
+			Body:         d.Body,
 			DeliveryMode: amqp.Persistent,
 		})
 	}
+
 	time.Sleep(time.Second * time.Duration(retryCount))
-	return ch.PublicwithContext(
+
+	return ch.PublishWithContext(
 		context.Background(),
-		d.exchange,
+		d.Exchange,
 		d.RoutingKey,
 		false,
 		false,
 		amqp.Publishing{
-			contentType: "application/json",
-			Headers: d.Headers,
-			Body: d.Body,
+			ContentType:  "application/json",
+			Headers:      d.Headers,
+			Body:         d.Body,
 			DeliveryMode: amqp.Persistent,
 		},
 	)
 }
+
 func createDLQAndDLX(ch *amqp.Channel) error {
 	q, err := ch.QueueDeclare(
 		"main_queue", // name
